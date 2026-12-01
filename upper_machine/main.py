@@ -118,7 +118,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Disable full-screen task code & gripper status display (enabled by default)")
     parser.add_argument("--no-fullscreen", action="store_true",
                         help="Run display in windowed mode instead of fullscreen")
-
     return parser
 
 
@@ -160,8 +159,8 @@ def main(argv: list[str] | None = None):
             cam_qr = ThreadedCamera(qr_cam_src, args.width, args.height)
             qr_active = cam_qr.start()
             if not qr_active:
-                print(f"[WARN] Cannot open QR camera {qr_cam_src}, QR disabled.",
-                      file=sys.stderr)
+                print(f"[ERROR] Cannot open QR camera {qr_cam_src}. Exiting.", file=sys.stderr)
+                sys.exit(1)
     else:
         print("QR scan disabled (single-camera mode: serial + block camera only).")
 
@@ -187,7 +186,7 @@ def main(argv: list[str] | None = None):
     # ── Digit classifier for ring-digit association ─────────────────────────
     digit_classifier = DigitClassifier()
 
-    # ── Windows & Display Setup ──────────────────────────────────────────────
+    # ── Windows & Display Setup ───────────────────────────────────────────────
     WIN_QR = "QR Camera (ESC=quit, m=toggle mode)"
     WIN_BLOCK = "Block/Ring Camera (ESC=quit, m=toggle mode, p=print)"
     WIN_DISPLAY = "Task & Gripper Status Monitor"
@@ -220,11 +219,13 @@ def main(argv: list[str] | None = None):
 
     last_send_time = 0.0
     consecutive_block_fails = 0
+    consecutive_qr_fails = 0
+    qr_confirmed = False   # keep QR camera running & visible after confirmation
     mode = MODE_RING if args.mode == "ring" else MODE_BLOCK
 
     def trigger_qr_reset():
         nonlocal qr_active, last_task_code, qr_candidate, qr_match_count
-        nonlocal qr_send_until, last_qr_send_time, task_code_sent
+        nonlocal qr_send_until, last_qr_send_time, task_code_sent, qr_confirmed
         if args.no_qr or cam_qr is None:
             print("[QR Reset] Ignored: QR camera is disabled (--no-qr).")
             return
@@ -234,6 +235,7 @@ def main(argv: list[str] | None = None):
         qr_send_until = 0.0
         last_qr_send_time = 0.0
         task_code_sent = False
+        qr_confirmed = False   # resume QR scanning; camera stays open
         if task_display:
             task_display.set_task_code(None)
         if not qr_active:
@@ -285,46 +287,52 @@ def main(argv: list[str] | None = None):
         # ── PHASE 1 / 2: QR camera (active until confirmed) ─────────────────
         if qr_active and cam_qr:
             ret_qr, frame_qr = cam_qr.read()
-            if ret_qr and frame_qr is not None:
+            if not ret_qr or frame_qr is None:
+                consecutive_qr_fails += 1
+                if consecutive_qr_fails > 100:
+                    print("[ERROR] QR camera failed continuously. Exiting.", file=sys.stderr)
+                    break
+                time.sleep(0.005)
+            else:
+                consecutive_qr_fails = 0
                 display_qr = frame_qr.copy()
-                results, points = qr_detector.detectAndDecode(frame_qr)
-                if results:
-                    for text, pt in zip(results, points):
-                        tc = parse_task_code(text)
-                        if tc.valid:
-                            if tc.raw == qr_candidate:
-                                qr_match_count += 1
-                            else:
-                                qr_candidate = tc.raw
-                                qr_match_count = 1
-                            print(f"[QR] Candidate: {tc.raw} ({qr_match_count}/3)")
-                            if qr_match_count >= 3:
-                                last_task_code = tc
-                                print(f"[QR] Confirmed: {tc.raw}. "
-                                      f"Will broadcast for {args.qr_send_duration}s (every {args.qr_send_interval}s).")
-                                if task_display:
-                                    task_display.set_task_code(tc.raw)
-                                if sender:
-                                    sender.send_task_code(tc)  # immediate send
-                                last_qr_send_time = now
-                                qr_send_until = now + args.qr_send_duration
-                                task_code_sent = True
-                                qr_active = False
-                                cam_qr.stop()
-                                cv2.destroyWindow(WIN_QR)
-                                break
+                if not qr_confirmed:
+                    results, points = qr_detector.detectAndDecode(frame_qr)
+                    if results:
+                        for text, pt in zip(results, points):
+                            tc = parse_task_code(text)
+                            if tc.valid:
+                                if tc.raw == qr_candidate:
+                                    qr_match_count += 1
+                                else:
+                                    qr_candidate = tc.raw
+                                    qr_match_count = 1
+                                print(f"[QR] Candidate: {tc.raw} ({qr_match_count}/3)")
+                                if qr_match_count >= 3:
+                                    last_task_code = tc
+                                    print(f"[QR] Confirmed: {tc.raw}. "
+                                          f"Will broadcast for {args.qr_send_duration}s (every {args.qr_send_interval}s).")
+                                    if task_display:
+                                        task_display.set_task_code(tc.raw)
+                                    if sender:
+                                        sender.send_task_code(tc)  # immediate send
+                                    last_qr_send_time = now
+                                    qr_send_until = now + args.qr_send_duration
+                                    task_code_sent = True
+                                    qr_confirmed = True
+                                    # Keep QR camera running so its window/stream stays live
+                                    break
 
-                        pts = pt.astype(int).reshape((-1, 1, 2))
-                        cv2.polylines(display_qr, [pts], True, (0, 255, 0), 2)
-                        cx, cy = pts[:, 0, :].mean(axis=0).astype(int)
-                        cv2.putText(display_qr, f"QR: {text}", (cx, cy - 10),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                            pts = pt.astype(int).reshape((-1, 1, 2))
+                            cv2.polylines(display_qr, [pts], True, (0, 255, 0), 2)
+                            cx, cy = pts[:, 0, :].mean(axis=0).astype(int)
+                            cv2.putText(display_qr, f"QR: {text}", (cx, cy - 10),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
 
-                if qr_active:
-                    draw_task_code(display_qr, last_task_code)
-                    cv2.imshow(WIN_QR, display_qr)
+                draw_task_code(display_qr, last_task_code)
+                cv2.imshow(WIN_QR, display_qr)
 
-        # ── Block / Ring camera ──────────────────────────────────────────────
+        # ── Block / Ring camera ────────────────────────────────────────────
         ret_block, frame_block = cam_block.read()
         if not ret_block or frame_block is None:
             consecutive_block_fails += 1
