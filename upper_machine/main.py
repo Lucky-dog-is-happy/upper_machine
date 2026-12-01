@@ -25,7 +25,9 @@ PHASE 4  Black Ring detection (MODE_RING)
 
 import argparse
 import os
+import subprocess
 import sys
+import threading
 import time
 
 os.environ["QT_QPA_PLATFORM"] = "xcb"
@@ -46,6 +48,66 @@ from .serial_comm import (
     SerialSender,
 )
 from .status_display import TaskDisplay
+
+
+def _open_browser(url: str):
+    """Open the display page in a browser once the HTTP server answers.
+
+    Tries known browsers explicitly (kiosk mode, full screen without an
+    address bar, good for demo screens), then falls back to xdg-open
+    (the desktop default). Covers:
+      - chromium / chromium-browser   (Ubuntu 22.04 via apt, e.g. RDK X5)
+      - google-chrome-stable / google-chrome
+      - microsoft-edge / microsoft-edge-stable
+      - firefox (snap or deb, --kiosk supported)
+    """
+    import shutil
+    import urllib.request
+
+    candidates = [
+        ("chromium", ["--kiosk", "--no-first-run"]),
+        ("chromium-browser", ["--kiosk", "--no-first-run"]),
+        ("google-chrome-stable", ["--kiosk", "--no-first-run"]),
+        ("google-chrome", ["--kiosk", "--no-first-run"]),
+        ("microsoft-edge", ["--kiosk", "--no-first-run"]),
+        ("microsoft-edge-stable", ["--kiosk", "--no-first-run"]),
+        ("firefox", ["--kiosk"]),
+    ]
+
+    def _try():
+        for _ in range(50):          # ~5s max wait for the stream server
+            try:
+                urllib.request.urlopen(url, timeout=0.5)
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        for exe, extra in candidates:
+            path = shutil.which(exe)
+            if not path:
+                continue
+            try:
+                # Detached: browser outlives this program, never blocks it
+                subprocess.Popen([path, *extra, url],
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+                print(f"Browser opened: {exe} -> {url}")
+                return
+            except OSError:
+                continue
+
+        # Fallback: whatever the desktop environment calls the default
+        try:
+            subprocess.Popen(["xdg-open", url],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            print(f"Browser opened (xdg-open): {url}")
+        except OSError as e:
+            print(f"[WARN] Could not open browser: {e}", file=sys.stderr)
+
+    threading.Thread(target=_try, daemon=True).start()
 
 
 def parse_camera_src(val: str) -> int | str:
@@ -211,6 +273,8 @@ def main(argv: list[str] | None = None):
                           fps=15.0).start()
             print(f"Status Display: WEB (http://0.0.0.0:{args.web_display}/, "
                   "local window disabled)")
+            if not args.no_browser:
+                _open_browser(f"http://127.0.0.1:{args.web_display}/")
         else:
             cv2.namedWindow(WIN_DISPLAY, cv2.WINDOW_NORMAL)
             if not args.no_fullscreen:
