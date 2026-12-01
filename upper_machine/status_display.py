@@ -179,19 +179,31 @@ class TaskDisplay:
             return ImageFont.truetype(self.font_path, size)
         return ImageFont.load_default()
 
-    def render_frame(self) -> np.ndarray:
+    def render_frame(self, width: int = 0, height: int = 0) -> np.ndarray:
         """Render the 3-row clean UI frame as a BGR numpy array for OpenCV.
 
         Row 1: Batch 1 task code 'xxx + xxx' (Large bold font, perfectly centered)
         Row 2: Batch 2 task code 'xxx + xxx' (Large bold font, perfectly centered)
         Row 3: Pick & Place statistics '抓取：X   放置：Y' (Smaller font, no extra text)
+
+        Optional width/height: render at the requested size (e.g. to match a
+        browser window aspect ratio). 0/0 uses the configured self.width/height;
+        only one dimension given keeps the configured aspect ratio.
         """
         with self.lock:
             raw_task = self.task_code
             pick_cnt = self.pick_count
             place_cnt = self.place_count
 
-        W, H = self.width, self.height
+        W, H = int(self.width), int(self.height)
+        if width > 0 and height > 0:
+            W, H = int(width), int(height)
+        elif width > 0:
+            W = int(width)
+            H = int(W * self.height / self.width)
+        elif height > 0:
+            H = int(height)
+            W = int(H * self.width / self.height)
 
         img = Image.new("RGB", (W, H), self.bg_color)
         draw = ImageDraw.Draw(img)
@@ -359,7 +371,6 @@ class TaskDisplay:
 
         rgb_arr = np.array(img)
         return cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
-
     def run(self):
         """Run the display window loop (blocking)."""
         cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
