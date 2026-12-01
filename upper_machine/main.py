@@ -118,6 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Disable full-screen task code & gripper status display (enabled by default)")
     parser.add_argument("--no-fullscreen", action="store_true",
                         help="Run display in windowed mode instead of fullscreen")
+    parser.add_argument("--web-display", type=int, default=0, nargs="?", const=8081, metavar="PORT",
+                        help="Serve the TaskDisplay UI over HTTP at this port (default 8081 when "
+                             "flag given) instead of the local fullscreen window. "
+                             "Browse http://<ip>:<port>/")
     return parser
 
 
@@ -200,12 +204,19 @@ def main(argv: list[str] | None = None):
         task_display = TaskDisplay(fullscreen=not args.no_fullscreen, window_name=WIN_DISPLAY)
         # Requirement: Before QR is detected, do not display numbers
         task_display.set_task_code(None)
-        cv2.namedWindow(WIN_DISPLAY, cv2.WINDOW_NORMAL)
-        if not args.no_fullscreen:
-            cv2.setWindowProperty(WIN_DISPLAY, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        if args.web_display:
+            from .display_server import DisplayServer
+            DisplayServer(task_display.render_frame, port=args.web_display,
+                          fps=15.0).start()
+            print(f"Status Display: WEB (http://0.0.0.0:{args.web_display}/, "
+                  "local window disabled)")
         else:
-            cv2.resizeWindow(WIN_DISPLAY, 1280, 720)
-        print(f"Status Display: ENABLED ({'FULLSCREEN' if not args.no_fullscreen else 'WINDOWED'})")
+            cv2.namedWindow(WIN_DISPLAY, cv2.WINDOW_NORMAL)
+            if not args.no_fullscreen:
+                cv2.setWindowProperty(WIN_DISPLAY, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            else:
+                cv2.resizeWindow(WIN_DISPLAY, 1280, 720)
+            print(f"Status Display: ENABLED ({'FULLSCREEN' if not args.no_fullscreen else 'WINDOWED'})")
     else:
         print("Status Display: DISABLED (--no-display)")
 
@@ -411,7 +422,7 @@ def main(argv: list[str] | None = None):
         draw_status(display_block, status)
         cv2.imshow(WIN_BLOCK, display_block)
 
-        if task_display:
+        if task_display and not args.web_display:
             disp_frame = task_display.render_frame()
             cv2.imshow(WIN_DISPLAY, disp_frame)
 
@@ -492,7 +503,7 @@ def main(argv: list[str] | None = None):
                 task_display.increment_place(-1)
                 print(f"[Key] Place -1 -> Total: {task_display.place_count}")
         elif key == ord("f"):
-            if task_display:
+            if task_display and not args.web_display:
                 task_display.fullscreen = not task_display.fullscreen
                 prop = cv2.WINDOW_FULLSCREEN if task_display.fullscreen else cv2.WINDOW_NORMAL
                 cv2.setWindowProperty(WIN_DISPLAY, cv2.WND_PROP_FULLSCREEN, prop)
