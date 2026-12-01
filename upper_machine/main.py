@@ -118,6 +118,16 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Disable full-screen task code & gripper status display (enabled by default)")
     parser.add_argument("--no-fullscreen", action="store_true",
                         help="Run display in windowed mode instead of fullscreen")
+    parser.add_argument("--stream", type=int, default=8080, metavar="PORT",
+                        help="Enable MJPEG HTTP streaming on this port (default 8080, 0=off). "
+                             "Browse http://<ip>:<port>/ for a two-camera page.")
+    parser.add_argument("--stream-width", type=int, default=320,
+                        help="Streaming frame width (default 320, downscaled from camera)")
+    parser.add_argument("--stream-height", type=int, default=240,
+                        help="Streaming frame height (default 240)")
+    parser.add_argument("--stream-fps", type=float, default=30.0,
+                        help="Streaming frame rate cap (default 30)")
+
     return parser
 
 
@@ -208,6 +218,14 @@ def main(argv: list[str] | None = None):
         print(f"Status Display: ENABLED ({'FULLSCREEN' if not args.no_fullscreen else 'WINDOWED'})")
     else:
         print("Status Display: DISABLED (--no-display)")
+
+    stream_frames: dict[str, list] | None = None
+    if args.stream:
+        from .mjpeg_server import MJpegServer
+        stream_frames = {"qr": [None], "block": [None]}
+        MJpegServer(stream_frames, port=args.stream,
+                    width=args.stream_width, height=args.stream_height,
+                    fps=args.stream_fps).start()
 
     # ── State ────────────────────────────────────────────────────────────────
     last_task_code = TaskCode()
@@ -331,6 +349,8 @@ def main(argv: list[str] | None = None):
 
                 draw_task_code(display_qr, last_task_code)
                 cv2.imshow(WIN_QR, display_qr)
+                if stream_frames is not None:
+                    stream_frames["qr"][0] = frame_qr
 
         # ── Block / Ring camera ────────────────────────────────────────────
         ret_block, frame_block = cam_block.read()
@@ -342,6 +362,11 @@ def main(argv: list[str] | None = None):
             time.sleep(0.005)
             continue
         consecutive_block_fails = 0
+
+        # Publish latest block frame for the MJPEG stream (raw frame;
+        # annotation overlays stay local-only to keep the stream cheap)
+        if stream_frames is not None:
+            stream_frames["block"][0] = frame_block
 
         # Optional hardware frame flips
         if args.flip_h and args.flip_v:
