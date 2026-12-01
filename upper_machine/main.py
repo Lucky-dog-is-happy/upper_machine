@@ -74,7 +74,43 @@ def _open_browser(url: str):
         ("firefox", ["--kiosk"]),
     ]
 
+    # comm names (from /proc/<pid>/comm) these browsers actually use as their
+    # process name — differs from the launcher binary name on some distros
+    # (e.g. microsoft-edge runs as "msedge")
+    kill_comms = {
+        "chromium", "chrome", "google-chrome", "chrome_crashpad",
+        "msedge", "msedge_crashpad", "firefox", "firefox-bin", "xdg-open",
+    }
+
+    def _kill_running_browsers():
+        """Terminate already-running browser instances.
+
+        Needed because chromium/chrome/edge/firefox are single-instance: a
+        running browser would just add a tab to the existing (non-kiosk)
+        window instead of opening our fullscreen kiosk view.
+        Uses SIGTERM first so browsers can flush their session state.
+        """
+        killed = set()
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    comm = f.read().strip()
+            except OSError:
+                continue
+            if comm in kill_comms and int(pid) != os.getpid():
+                try:
+                    os.kill(int(pid), 15)   # SIGTERM
+                    killed.add(comm)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        if killed:
+            time.sleep(1.0)   # let them exit and release their single-instance socket
+            print(f"Closed running browsers: {', '.join(sorted(killed))}")
+
     def _try():
+        _kill_running_browsers()
         for _ in range(50):          # ~5s max wait for the stream server
             try:
                 urllib.request.urlopen(url, timeout=0.5)
