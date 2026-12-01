@@ -51,35 +51,20 @@ from .status_display import TaskDisplay
 
 
 def _open_browser(url: str):
-    """Open the display page in a browser once the HTTP server answers.
+    """Open the display page in Firefox kiosk mode once the HTTP server answers.
 
-    Tries known browsers explicitly (kiosk mode, full screen without an
-    address bar, good for demo screens), then falls back to xdg-open
-    (the desktop default). Covers:
-      - chromium / chromium-browser   (Ubuntu 22.04 via apt, e.g. RDK X5)
-      - google-chrome-stable / google-chrome
-      - microsoft-edge / microsoft-edge-stable
-      - firefox (snap or deb, --kiosk supported)
+    Firefox is the only supported browser: it is installed explicitly on the
+    target machine and the other browsers (chrome/edge/chromium) are closed
+    before launching so they cannot claim the URL in a normal window.
     """
     import shutil
     import urllib.request
 
-    candidates = [
-        ("chromium", ["--kiosk", "--no-first-run"]),
-        ("chromium-browser", ["--kiosk", "--no-first-run"]),
-        ("google-chrome-stable", ["--kiosk", "--no-first-run"]),
-        ("google-chrome", ["--kiosk", "--no-first-run"]),
-        ("microsoft-edge", ["--kiosk", "--no-first-run"]),
-        ("microsoft-edge-stable", ["--kiosk", "--no-first-run"]),
-        ("firefox", ["--kiosk"]),
-    ]
-
-    # comm names (from /proc/<pid>/comm) these browsers actually use as their
-    # process name — differs from the launcher binary name on some distros
-    # (e.g. microsoft-edge runs as "msedge")
+    # comm names (from /proc/<pid>/comm) of the browsers we close — all except
+    # firefox (e.g. microsoft-edge actually runs as "msedge")
     kill_comms = {
         "chromium", "chrome", "google-chrome", "chrome_crashpad",
-        "msedge", "msedge_crashpad", "firefox", "firefox-bin", "xdg-open",
+        "msedge", "msedge_crashpad", "xdg-open",
     }
 
     def _kill_running_browsers():
@@ -118,10 +103,9 @@ def _open_browser(url: str):
             except OSError:
                 time.sleep(0.1)
 
-        for exe, extra in candidates:
-            path = shutil.which(exe)
-            if not path:
-                continue
+        exe, extra = "firefox", ["--kiosk"]
+        path = shutil.which(exe)
+        if path:
             try:
                 # Detached: browser outlives this program, never blocks it
                 subprocess.Popen([path, *extra, url],
@@ -131,15 +115,15 @@ def _open_browser(url: str):
                 print(f"Browser opened: {exe} -> {url}")
                 return
             except OSError:
-                continue
+                pass
 
-        # Fallback: whatever the desktop environment calls the default
+        # Firefox not found: fall back to the desktop default browser
         try:
             subprocess.Popen(["xdg-open", url],
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL,
                              start_new_session=True)
-            print(f"Browser opened (xdg-open): {url}")
+            print(f"Browser opened (xdg-open, firefox not found): {url}")
         except OSError as e:
             print(f"[WARN] Could not open browser: {e}", file=sys.stderr)
 
