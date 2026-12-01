@@ -107,11 +107,30 @@ def _open_browser(url: str):
         path = shutil.which(exe)
         if path:
             try:
+                # Force the browser onto the remote machine's real desktop,
+                # even when this program runs inside `ssh -X` (in that case
+                # DISPLAY points at the SSH client's screen via X11 forwarding;
+                # the physical desktop session always owns :0 on seat0).
+                # Chromium-based alternatives (X5 desktop image) use Wayland too.
+                env = dict(os.environ)
+                if "SSH_CONNECTION" in env or env.get("DISPLAY", ":0").startswith("localhost"):
+                    # Running over SSH: prefer the local (remote-host) desktop
+                    env["DISPLAY"] = ":0"
+                    env.pop("WAYLAND_DISPLAY", None)   # avoid SSH-session wayland socket
+                    uid = os.getuid()
+                    xdg = f"/run/user/{uid}"
+                    if os.path.isdir(xdg):
+                        env["XDG_RUNTIME_DIR"] = xdg
+                    # Wayland-native firefox on the desktop session, fall back to X11
+                    wayland_sock = f"{xdg}/wayland-0"
+                    if os.path.exists(wayland_sock):
+                        env["WAYLAND_DISPLAY"] = "wayland-0"
                 # Detached: browser outlives this program, never blocks it
                 subprocess.Popen([path, *extra, url],
                                  stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+                                 start_new_session=True,
+                                 env=env)
                 print(f"Browser opened: {exe} -> {url}")
                 return
             except OSError:
