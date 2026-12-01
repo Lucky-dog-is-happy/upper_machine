@@ -121,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--web-display", type=int, default=8080, nargs="?", const=8080, metavar="PORT",
                         help="Serve the TaskDisplay UI over HTTP at this port (default 8080, 0=off) "
                              "instead of the local fullscreen window. Browse http://<ip>:<port>/")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Do not auto-open the display page in a local browser")
     return parser
 
 
